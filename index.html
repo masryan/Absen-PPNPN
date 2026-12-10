@@ -2680,6 +2680,7 @@
             </div>
             <button class="btn btn-primary" onclick="loadAdminPegawai()">🔍 Filter</button>
             <button class="btn btn-success" onclick="openAddPegawai()">➕ Tambah Pegawai</button>
+            <button class="btn btn-success" id="btnExportPegawaiLengkap" style="background:#16a34a;border-color:#16a34a" onclick="exportPegawaiLengkapExcel()">⬇ Export Data Lengkap</button>
             <button class="btn btn-danger" id="btnBulkDeletePegawai" style="display:none" onclick="hapusPegawaiBulk()">🗑 Hapus Terpilih (0)</button>
           </div>
           <div class="import-bar">
@@ -6230,6 +6231,18 @@ async function callAPI(action, params={}) {
             'NAMA ANGGOTA': r.nama, 'HUBUNGAN': r.hubungan, 'TEMPAT LAHIR': r.ttl,
             'TANGGAL LAHIR': r.tgl_lahir, 'NIK PEGAWAI': r.nik, 'NO KK': r.no_kk,
             'PENDIDIKAN': r.pendidikan, 'STATUS TANGGUNGAN': r.tanggungan
+          };
+        })};
+      }
+
+      case 'getKeluargaSemua': {
+        const { data, error } = await supabaseClient.from('keluarga').select('*').limit(10000);
+        if (error) return { success:false, error: error.message };
+        return { success:true, data: (data||[]).map(function(r){
+          return {
+            idPegawai: r.id_pegawai, nama: r.nama, hubungan: r.hubungan, ttl: r.ttl,
+            tglLahir: r.tgl_lahir, nik: r.nik, noKK: r.no_kk,
+            pendidikan: r.pendidikan, tanggungan: r.tanggungan
           };
         })};
       }
@@ -12962,6 +12975,134 @@ async function loadAdminPegawai() {
     </tr>`;
   }, 13, 'Tidak ada data');
   updateBulkDeleteBtn('Pegawai');
+}
+
+// ============================================================
+// EXPORT DATA PEGAWAI LENGKAP (Excel 2 sheet: Data Pegawai + Data Keluarga)
+// Mengikuti filter "Pekerjaan" yang sedang dipilih. Kolom Password hanya
+// disertakan bila admin menyetujui lewat dialog konfirmasi.
+// ============================================================
+async function exportPegawaiLengkapExcel() {
+  if (typeof XLSX === 'undefined') { alert('Library Excel belum termuat. Coba lagi beberapa detik lagi.'); return; }
+  var btn = document.getElementById('btnExportPegawaiLengkap');
+  var labelAsal = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ Menyiapkan...'; }
+  try {
+    var filter = (document.getElementById('filterPegawai') || {}).value || '';
+    var params = {};
+    if (filter) params.pekerjaan = filter;
+    var resPeg = await callAPI('getPegawai', params);
+    if (!resPeg || !resPeg.success || !resPeg.data || !resPeg.data.length) {
+      alert('Tidak ada data pegawai untuk diekspor.' + (resPeg && resPeg.error ? '\n' + resPeg.error : ''));
+      return;
+    }
+    var pegawai = resPeg.data.slice().sort(function(a, b) {
+      return String(a['NAMA'] || '').localeCompare(String(b['NAMA'] || ''), 'id');
+    });
+
+    // Data keluarga semua pegawai, dikelompokkan per ID Pegawai
+    var keluargaMap = {};
+    var resKel = await callAPI('getKeluargaSemua', {});
+    if (resKel && resKel.success) {
+      (resKel.data || []).forEach(function(k) {
+        (keluargaMap[k.idPegawai] = keluargaMap[k.idPegawai] || []).push(k);
+      });
+    }
+
+    var sertakanPassword = confirm('Sertakan kolom PASSWORD pada file export?\n\nOK = sertakan\nBatal = tanpa password (disarankan, file berisi data pribadi)');
+
+    var T = function(v) { return (v === null || v === undefined || v === '') ? '' : String(v); };
+    var tglIndo = function(v) { return v ? fmtTglIndo(v) : ''; };
+    var hitungUsia = function(tgl) {
+      if (!tgl) return '';
+      var d = new Date(tgl); if (isNaN(d)) return '';
+      var n = new Date(), u = n.getFullYear() - d.getFullYear();
+      var m = n.getMonth() - d.getMonth();
+      if (m < 0 || (m === 0 && n.getDate() < d.getDate())) u--;
+      return u;
+    };
+
+    var header = ['No', 'ID Pegawai', 'Username', 'Nama Lengkap', 'NIK', 'Jenis Kelamin',
+      'Tempat Lahir', 'Tanggal Lahir', 'Usia', 'Tanggal Pensiun', 'Pendidikan', 'Alamat', 'No HP',
+      'Pekerjaan', 'Tim', 'Status', 'Gaji sesuai SPK', 'No. Rekening Tabungan Gaji',
+      'Ikut BPJS TK', 'No. BPJS Ketenagakerjaan', 'No. BPJS Kesehatan',
+      'Hak Cuti', 'Cuti Terpakai', 'Sisa Cuti', 'Jumlah Anggota Keluarga', 'Jumlah Tanggungan'];
+    if (sertakanPassword) header.push('Password');
+
+    var rowsPeg = [header];
+    pegawai.forEach(function(p, i) {
+      var id = p['ID PEGAWAI'] || '';
+      var saldo = hitungSaldoCuti(id);
+      var kel = keluargaMap[id] || [];
+      var tanggungan = kel.filter(function(k) { return String(k.tanggungan || '').toLowerCase() === 'ya'; }).length;
+      var r = [
+        i + 1, T(id), T(p['USERNAME']), T(p['NAMA']), T(p['NIK']), T(p['JENIS KELAMIN']),
+        T(p['TEMPAT LAHIR']), tglIndo(p['TGL LAHIR']), hitungUsia(p['TGL LAHIR']),
+        tglIndo(hitungTglPensiun(p['TGL LAHIR'])), T(p['PENDIDIKAN']), T(p['ALAMAT']), T(p['NO HP']),
+        T(p['PEKERJAAN']), T(p['TIM'] || p['Tim']), T(p['STATUS']),
+        Number(p['GAJI']) || 0, T(p['REKENING']),
+        T(p['IKUT BPJS']), T(p['NO BPJS']), T(p['NO BPJS KES']),
+        saldo.hak, saldo.pakai, saldo.sisa, kel.length, tanggungan
+      ];
+      if (sertakanPassword) r.push(T(p['PASSWORD']));
+      rowsPeg.push(r);
+    });
+
+    var wsPeg = XLSX.utils.aoa_to_sheet(rowsPeg);
+    // Pastikan NIK, rekening, BPJS, No HP, ID tetap berupa teks (angka 0 di depan tidak hilang)
+    var kolomTeks = [1, 2, 4, 12, 17, 19, 20];
+    for (var ri = 1; ri < rowsPeg.length; ri++) {
+      kolomTeks.forEach(function(ci) {
+        var ref = XLSX.utils.encode_cell({ r: ri, c: ci });
+        if (wsPeg[ref]) { wsPeg[ref].t = 's'; wsPeg[ref].v = String(wsPeg[ref].v); delete wsPeg[ref].z; }
+      });
+    }
+    wsPeg['!cols'] = header.map(function(h, ci) {
+      var w = h.length + 2;
+      rowsPeg.forEach(function(r) { var l = String(r[ci] == null ? '' : r[ci]).length; if (l + 2 > w) w = Math.min(l + 2, 50); });
+      return { wch: Math.max(w, 8) };
+    });
+    wsPeg['!freeze'] = { xSplit: 4, ySplit: 1 };
+    wsPeg['!autofilter'] = { ref: XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: rowsPeg.length - 1, c: header.length - 1 } }) };
+
+    // Sheet 2: Data Keluarga
+    var headerKel = ['No', 'ID Pegawai', 'Nama Pegawai', 'Nama Anggota Keluarga', 'Hubungan',
+      'Tempat Lahir', 'Tanggal Lahir', 'NIK Anggota', 'No. KK', 'Pendidikan', 'Status Tanggungan'];
+    var rowsKel = [headerKel];
+    var no = 0;
+    pegawai.forEach(function(p) {
+      var id = p['ID PEGAWAI'] || '';
+      (keluargaMap[id] || []).forEach(function(k) {
+        no++;
+        rowsKel.push([no, T(id), T(p['NAMA']), T(k.nama), T(k.hubungan), T(k.ttl),
+          tglIndo(k.tglLahir), T(k.nik), T(k.noKK), T(k.pendidikan), T(k.tanggungan)]);
+      });
+    });
+    var wsKel = XLSX.utils.aoa_to_sheet(rowsKel);
+    for (var rk = 1; rk < rowsKel.length; rk++) {
+      [1, 7, 8].forEach(function(ci) {
+        var ref = XLSX.utils.encode_cell({ r: rk, c: ci });
+        if (wsKel[ref]) { wsKel[ref].t = 's'; wsKel[ref].v = String(wsKel[ref].v); delete wsKel[ref].z; }
+      });
+    }
+    wsKel['!cols'] = headerKel.map(function(h, ci) {
+      var w = h.length + 2;
+      rowsKel.forEach(function(r) { var l = String(r[ci] == null ? '' : r[ci]).length; if (l + 2 > w) w = Math.min(l + 2, 45); });
+      return { wch: Math.max(w, 8) };
+    });
+    wsKel['!autofilter'] = { ref: XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: Math.max(rowsKel.length - 1, 0), c: headerKel.length - 1 } }) };
+
+    var wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, wsPeg, 'Data Pegawai');
+    XLSX.utils.book_append_sheet(wb, wsKel, 'Data Keluarga');
+    var namaFile = 'Data_Pegawai_Lengkap' + (filter ? '_' + filter.replace(/\s+/g, '') : '') + '_' + new Date().toISOString().slice(0,10) + '.xlsx';
+    XLSX.writeFile(wb, namaFile);
+  } catch (e) {
+    console.error('exportPegawaiLengkapExcel', e);
+    alert('Gagal mengekspor data pegawai: ' + (e && e.message ? e.message : e));
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = labelAsal; }
+  }
 }
 
 // ============================================================
